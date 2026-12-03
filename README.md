@@ -1,3 +1,9 @@
+> **Preservation mirror** of [`kidoz/ecm`](https://github.com/kidoz/ecm)
+> maintained under [OpenROMs](https://github.com/OpenROMs).
+> Original author: Aleksandr Pavlov — GPL-2.0 preserved as-is.
+
+---
+
 # ECM
 
 **Error Code Modeler** - Lossless compression for CD image files
