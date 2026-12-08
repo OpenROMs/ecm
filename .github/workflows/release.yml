@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            archive: tar.gz
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+          - name: macos-arm64
+            os: macos-latest
+            archive: tar.gz
+          # macos-13 was retired 2025-12-04; macos-15-intel is the remaining
+          # GitHub-hosted x86_64 macOS image.
+          - name: macos-x86_64
+            os: macos-15-intel
+            archive: tar.gz
+          - name: windows-x86_64
+            os: windows-latest
+            archive: zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install meson and ninja (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build
+
+      - name: Install meson and ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install meson ninja
+
+      - name: Install meson and ninja (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pip install --upgrade meson ninja
+
+      - name: Configure
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Windows) meson setup build --native-file native/windows-msvc.ini -Dwerror=true ;;
+            *)       meson setup build -Dwerror=true ;;
+          esac
+
+      - name: Build
+        run: meson compile -C build
+
+      - name: Test
+        run: meson test -C build --print-errorlogs
+
+      - name: Smoke test (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          ./build/ecm --version
+          ./build/unecm --version
+          work="$(mktemp -d)"
+          head -c 18816 /dev/urandom > "$work/disc.bin"
+          cp "$work/disc.bin" "$work/disc.orig"
+          ./build/ecm "$work/disc.bin"
+          test -s "$work/disc.bin.ecm"
+          rm "$work/disc.bin"
+          ./build/unecm "$work/disc.bin.ecm"
+          cmp "$work/disc.orig" "$work/disc.bin"
+          rm -rf "$work"
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          cp build/ecm build/unecm README.md LICENSE AUTHORS.md CHANGELOG.md dist/
+          tar -czf ecm-${{ matrix.name }}.tar.gz -C dist .
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build\ecm.exe, build\unecm.exe dist\
+          Copy-Item README.md, LICENSE, AUTHORS.md, CHANGELOG.md dist\
+          Compress-Archive -Path dist\* -DestinationPath ecm-${{ matrix.name }}.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ecm-${{ matrix.name }}
+          path: |
+            ecm-*.tar.gz
+            ecm-*.zip
+          if-no-files-found: error
+
+  release:
+    name: Attach artifacts to release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
